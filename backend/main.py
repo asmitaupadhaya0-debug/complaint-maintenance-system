@@ -263,3 +263,90 @@ def update_complaint(ticket_id: int, update: ComplaintUpdate):
             status_code=500,
             detail="Could not update complaint status"
         )
+    
+class ComplaintAssign(BaseModel):
+    staff_id: int
+
+
+@app.put("/complaints/{ticket_id}/assign")
+def assign_complaint(ticket_id: int, assignment: ComplaintAssign):
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM users WHERE id = %s AND role = %s",
+                    (assignment.staff_id, "staff")
+                )
+
+                if not cur.fetchone():
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Staff member not found"
+                    )
+
+                cur.execute(
+                    """
+                    UPDATE tickets
+                    SET assigned_to = %s
+                    WHERE id = %s
+                    RETURNING id
+                    """,
+                    (assignment.staff_id, ticket_id)
+                )
+
+                result = cur.fetchone()
+
+                if not result:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Complaint not found"
+                    )
+
+        return {
+            "message": "Complaint assigned successfully",
+            "ticket_id": ticket_id,
+            "assigned_to": assignment.staff_id
+        }
+
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not assign complaint"
+        )
+@app.get("/staff/{staff_id}/complaints")
+def get_staff_complaints(staff_id: int):
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, title, description, status, created_at
+                    FROM tickets
+                    WHERE assigned_to = %s
+                    ORDER BY created_at DESC
+                    """,
+                    (staff_id,)
+                )
+
+                rows = cur.fetchall()
+
+        complaints = []
+
+        for row in rows:
+            complaints.append({
+                "ticket_id": row[0],
+                "title": row[1],
+                "description": row[2],
+                "status": row[3],
+                "created_at": str(row[4])
+            })
+
+        return {"complaints": complaints}
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not retrieve staff complaints"
+        )
