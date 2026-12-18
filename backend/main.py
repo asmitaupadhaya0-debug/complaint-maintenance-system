@@ -1,16 +1,22 @@
-from fastapi import FastAPI, HTTPException
+
+import os
+import hmac
+import hashlib
+import shutil
+
+from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from dotenv import load_dotenv
+import ollama
 from database import get_connection
-import hashlib
-import secrets
-import hmac
 
-app = FastAPI(
-    title="Complaint & Maintenance System",
-    description="API for resident complaints and maintenance management",
-    version="1.0.0"
-)
+load_dotenv()
+
+
+app = FastAPI()
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -18,99 +24,234 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# Request models
-class UserRegister(BaseModel):
+
+
+# -------------------------------
+# PHOTO UPLOAD SETTINGS
+# -------------------------------
+
+UPLOAD_FOLDER = "uploads"
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+app.mount(
+    "/uploads",
+    StaticFiles(directory=UPLOAD_FOLDER),
+    name="uploads"
+)
+
+# -------------------------------
+# PASSWORD FUNCTIONS
+# -------------------------------
+
+def hash_password(password):
+    salt = os.urandom(16)
+
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode(),
+        salt,
+        600000
+    )
+
+    return salt.hex() + ":" + password_hash.hex()
+
+
+def verify_password(password, stored_password):
+    try:
+        if ":" in stored_password:
+            salt_hex, hash_hex = stored_password.split(":")
+        elif "$" in stored_password:
+            salt_hex, hash_hex = stored_password.split("$")
+        else:
+            return False
+
+        salt = bytes.fromhex(salt_hex)
+
+        # Check the current and common legacy iteration counts.
+        for iterations in (600000, 100000):
+            password_hash = hashlib.pbkdf2_hmac(
+                "sha256",
+                password.encode(),
+                salt,
+                iterations
+            )
+
+            if hmac.compare_digest(
+                password_hash.hex(),
+                hash_hex
+            ):
+                return True
+
+        return False
+
+    except Exception:
+        return False
+
+# -------------------------------
+# COMPLAINT CATEGORIZATION
+# -------------------------------
+
+def categorize_complaint(title, description):
+
+    try:
+        response = ollama.chat(
+            model="llama3.2:1b",
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Classify the complaint into exactly one category: "
+                        "Plumbing, Electrical, Cleaning, Other. "
+                        "Return only the category name."
+                    )
+                },
+                                {
+                    "role": "user",
+                    "content": f"Title: {title}\nDescription: {description}"
+                }
+            ]
+        )
+        result = response["message"]["content"].strip().lower()
+
+        categories = {
+            "plumbing": "Plumbing",
+            "electrical": "Electrical",
+            "cleaning": "Cleaning",
+            "other": "Other"
+        }
+
+        if result in categories:
+            return categories[result]
+
+    except Exception as e:
+        print("AI unavailable:", e)
+
+    # Keyword fallback
+    text = (title + " " + description).lower()
+
+    plumbing_words = [
+        "leak", "leaking", "pipe", "water", "tap",
+        "plumbing", "drain", "drainage", "toilet",
+        "faucet", "bathroom", "clog", "overflow"
+    ]
+
+    electrical_words = [
+        "light", "bulb", "electric", "electricity",
+        "switch", "power", "wiring", "fan",
+        "socket", "plug", "voltage", "short circuit",
+        "current", "electrician"
+    ]
+
+    cleaning_words = [
+        "clean", "cleaning", "garbage", "dust",
+        "waste", "trash", "dirty", "smell",
+        "rubbish", "sanitation", "sweeping",
+        "mosquito", "pest"
+    ]
+
+    if any(word in text for word in plumbing_words):
+        return "Plumbing"
+    elif any(word in text for word in electrical_words):
+        return "Electrical"
+    elif any(word in text for word in cleaning_words):
+        return "Cleaning"
+
+    return "Other"
+
+# -------------------------------
+# REQUEST MODELS
+# -------------------------------
+
+class RegisterRequest(BaseModel):
     name: str
     email: str
     password: str
+    role: str = "resident"
 
-class UserLogin(BaseModel):
+
+class LoginRequest(BaseModel):
     email: str
     password: str
 
+
 class ComplaintCreate(BaseModel):
-    title: str
-    description: str
     unit_id: int
     user_id: int
+    title: str
+    description: str
 
 
-# Password security
-def hash_password(password):
-    salt = secrets.token_bytes(16)
-    hashed = hashlib.pbkdf2_hmac(
-        "sha256", password.encode(), salt, 600000
-    )
-    return salt.hex() + "$" + hashed.hex()
+class ComplaintUpdate(BaseModel):
+    status: str
 
 
-def verify_password(password, stored_hash):
-    salt_hex, hash_hex = stored_hash.split("$")
-    salt = bytes.fromhex(salt_hex)
-
-    new_hash = hashlib.pbkdf2_hmac(
-        "sha256", password.encode(), salt, 600000
-    )
-
-    return hmac.compare_digest(new_hash.hex(), hash_hex)
+class ComplaintAssign(BaseModel):
+    staff_id: int
 
 
-# Home
+# -------------------------------
+# BASIC ROUTES
+# -------------------------------
+
 @app.get("/")
 def home():
-    return {"message": "Complaint Maintenance System is running!"}
+    return {"message": "Complaint Management System API"}
 
 
-# Health check
 @app.get("/health")
-def health_check():
+def health():
     return {"status": "healthy"}
 
 
-# Database test
 @app.get("/test-db")
-def test_database():
+def test_db():
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")
-        return {"message": "PostgreSQL connected successfully!"}
-    except Exception:
-        raise HTTPException(status_code=500, detail="Database connection failed")
+                result = cur.fetchone()
 
+        return {
+            "message": "Database connected successfully",
+            "result": result[0]
+        }
 
-# User registration
-@app.post("/register")
-def register_user(user: UserRegister):
-    if len(user.password) < 8:
+    except Exception as e:
         raise HTTPException(
-            status_code=400,
-            detail="Password must contain at least 8 characters"
+            status_code=500,
+            detail=str(e)
         )
 
-    password_hash = hash_password(user.password)
 
+# -------------------------------
+# REGISTER
+# -------------------------------
+
+@app.post("/register")
+def register(data: RegisterRequest):
     try:
+        if data.role != "resident":
+            raise HTTPException(
+                status_code=400,
+                detail="Only resident registration is allowed"
+            )
+
+        password_hash = hash_password(data.password)
+
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id FROM users WHERE email = %s",
-                    (user.email,)
-                )
-
-                if cur.fetchone():
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Email already registered"
-                    )
-
-                cur.execute(
                     """
-                    INSERT INTO users (name, email, password_hash, role)
+                    INSERT INTO users
+                    (name, email, password_hash, role)
                     VALUES (%s, %s, %s, %s)
                     RETURNING id
                     """,
-                    (user.name, user.email, password_hash, "resident")
+                    (
+                        data.name,
+                        data.email,
+                        password_hash,
+                        data.role
+                    )
                 )
 
                 user_id = cur.fetchone()[0]
@@ -122,23 +263,38 @@ def register_user(user: UserRegister):
 
     except HTTPException:
         raise
+
     except Exception:
-        raise HTTPException(status_code=500, detail="Registration failed")
+        raise HTTPException(
+            status_code=400,
+            detail="Registration failed. Check whether the email already exists."
+        )
 
 
-# User login
+# -------------------------------
+# LOGIN
+# -------------------------------
+
 @app.post("/login")
-def login_user(user: UserLogin):
+def login(data: LoginRequest):
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT id, name, password_hash, role FROM users WHERE email = %s",
-                    (user.email,)
+                    """
+                    SELECT id, name, email, password_hash, role
+                    FROM users
+                    WHERE email = %s
+                    """,
+                    (data.email,)
                 )
-                result = cur.fetchone()
 
-        if not result or not verify_password(user.password, result[2]):
+                user = cur.fetchone()
+
+        if not user or not verify_password(
+            data.password,
+            user[3]
+        ):
             raise HTTPException(
                 status_code=401,
                 detail="Invalid email or password"
@@ -146,39 +302,61 @@ def login_user(user: UserLogin):
 
         return {
             "message": "Login successful",
-            "user_id": result[0],
-            "name": result[1],
-            "role": result[3]
+            "user": {
+                "id": user[0],
+                "name": user[1],
+                "email": user[2],
+                "role": user[4]
+            }
         }
 
     except HTTPException:
         raise
+
     except Exception:
-        raise HTTPException(status_code=500, detail="Login failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Login failed"
+        )
+
+
+# -------------------------------
+# CREATE COMPLAINT
+# -------------------------------
+
 @app.post("/complaints")
 def create_complaint(complaint: ComplaintCreate):
+
+    category = categorize_complaint(
+        complaint.title,
+        complaint.description
+    )
+
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO tickets
-                    (unit_id, user_id, title, description)
-                    VALUES (%s, %s, %s, %s)
+                    (unit_id, user_id, title, description, category)
+                    VALUES (%s, %s, %s, %s, %s)
                     RETURNING id
                     """,
                     (
                         complaint.unit_id,
                         complaint.user_id,
                         complaint.title,
-                        complaint.description
+                        complaint.description,
+                        category
                     )
                 )
+
                 ticket_id = cur.fetchone()[0]
 
         return {
             "message": "Complaint submitted successfully",
-            "ticket_id": ticket_id
+            "ticket_id": ticket_id,
+            "category": category
         }
 
     except Exception:
@@ -186,29 +364,54 @@ def create_complaint(complaint: ComplaintCreate):
             status_code=500,
             detail="Could not submit complaint. Check the user and unit IDs."
         )
+
+
+# -------------------------------
+# GET ALL COMPLAINTS
+# -------------------------------
+
+
 @app.get("/complaints")
 def get_complaints():
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
-                cur.execute("""
+                cur.execute(
+                    """
                     SELECT id, unit_id, user_id, title,
-                           description, status, created_at
+                           description, category, status, created_at
                     FROM tickets
                     ORDER BY created_at DESC
-                """)
+                    """
+                )
+
                 rows = cur.fetchall()
 
         complaints = []
+
         for row in rows:
+            ticket_id = row[0]
+
+            photo_url = None
+
+            for extension in [".jpg", ".png", ".webp"]:
+                file_name = f"ticket_{ticket_id}{extension}"
+                file_path = os.path.join(UPLOAD_FOLDER, file_name)
+
+                if os.path.exists(file_path):
+                    photo_url = f"http://127.0.0.1:8000/uploads/{file_name}"
+                    break
+
             complaints.append({
-                "ticket_id": row[0],
+                "ticket_id": ticket_id,
                 "unit_id": row[1],
                 "user_id": row[2],
                 "title": row[3],
                 "description": row[4],
-                "status": row[5],
-                "created_at": str(row[6])
+                "category": row[5],
+                "status": row[6],
+                "created_at": str(row[7]),
+                "photo_url": photo_url
             })
 
         return {"complaints": complaints}
@@ -218,13 +421,25 @@ def get_complaints():
             status_code=500,
             detail="Could not retrieve complaints"
         )
-class ComplaintUpdate(BaseModel):
-    status: str
 
+
+
+# -------------------------------
+# UPDATE COMPLAINT STATUS
+# -------------------------------
 
 @app.put("/complaints/{ticket_id}")
-def update_complaint(ticket_id: int, update: ComplaintUpdate):
-    if update.status not in ["open", "in_progress", "resolved"]:
+def update_complaint(
+    ticket_id: int,
+    data: ComplaintUpdate
+):
+    allowed_statuses = [
+        "open",
+        "in_progress",
+        "resolved"
+    ]
+
+    if data.status not in allowed_statuses:
         raise HTTPException(
             status_code=400,
             detail="Invalid complaint status"
@@ -240,11 +455,12 @@ def update_complaint(ticket_id: int, update: ComplaintUpdate):
                     WHERE id = %s
                     RETURNING id
                     """,
-                    (update.status, ticket_id)
+                    (data.status, ticket_id)
                 )
-                result = cur.fetchone()
 
-        if not result:
+                updated = cur.fetchone()
+
+        if not updated:
             raise HTTPException(
                 status_code=404,
                 detail="Complaint not found"
@@ -253,32 +469,44 @@ def update_complaint(ticket_id: int, update: ComplaintUpdate):
         return {
             "message": "Complaint status updated successfully",
             "ticket_id": ticket_id,
-            "status": update.status
+            "status": data.status
         }
 
     except HTTPException:
         raise
+
     except Exception:
         raise HTTPException(
             status_code=500,
-            detail="Could not update complaint status"
+            detail="Could not update complaint"
         )
-    
-class ComplaintAssign(BaseModel):
-    staff_id: int
 
+
+# -------------------------------
+# ASSIGN COMPLAINT TO STAFF
+# -------------------------------
 
 @app.put("/complaints/{ticket_id}/assign")
-def assign_complaint(ticket_id: int, assignment: ComplaintAssign):
+def assign_complaint(
+    ticket_id: int,
+    data: ComplaintAssign
+):
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
+
                 cur.execute(
-                    "SELECT id FROM users WHERE id = %s AND role = %s",
-                    (assignment.staff_id, "staff")
+                    """
+                    SELECT id
+                    FROM users
+                    WHERE id = %s AND role = 'staff'
+                    """,
+                    (data.staff_id,)
                 )
 
-                if not cur.fetchone():
+                staff = cur.fetchone()
+
+                if not staff:
                     raise HTTPException(
                         status_code=404,
                         detail="Staff member not found"
@@ -291,30 +519,37 @@ def assign_complaint(ticket_id: int, assignment: ComplaintAssign):
                     WHERE id = %s
                     RETURNING id
                     """,
-                    (assignment.staff_id, ticket_id)
+                    (data.staff_id, ticket_id)
                 )
 
-                result = cur.fetchone()
+                updated = cur.fetchone()
 
-                if not result:
-                    raise HTTPException(
-                        status_code=404,
-                        detail="Complaint not found"
-                    )
+        if not updated:
+            raise HTTPException(
+                status_code=404,
+                detail="Complaint not found"
+            )
 
         return {
             "message": "Complaint assigned successfully",
             "ticket_id": ticket_id,
-            "assigned_to": assignment.staff_id
+            "staff_id": data.staff_id
         }
 
     except HTTPException:
         raise
+
     except Exception:
         raise HTTPException(
             status_code=500,
             detail="Could not assign complaint"
         )
+
+
+# -------------------------------
+# GET STAFF COMPLAINTS
+# -------------------------------
+
 @app.get("/staff/{staff_id}/complaints")
 def get_staff_complaints(staff_id: int):
     try:
@@ -322,7 +557,8 @@ def get_staff_complaints(staff_id: int):
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, title, description, status, created_at
+                    SELECT id, title, description,
+                           status, created_at
                     FROM tickets
                     WHERE assigned_to = %s
                     ORDER BY created_at DESC
@@ -350,3 +586,53 @@ def get_staff_complaints(staff_id: int):
             status_code=500,
             detail="Could not retrieve staff complaints"
         )
+
+
+# -------------------------------
+# UPLOAD COMPLAINT PHOTO
+# -------------------------------
+
+@app.post("/upload-photo/{ticket_id}")
+async def upload_complaint_photo(
+    ticket_id: int,
+    photo: UploadFile = File(...)
+):
+    allowed_types = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp"
+    }
+
+    if photo.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="Only JPG, PNG and WEBP images are allowed"
+        )
+
+    file_extension = allowed_types[photo.content_type]
+
+    file_name = f"ticket_{ticket_id}{file_extension}"
+
+    file_path = os.path.join(
+        UPLOAD_FOLDER,
+        file_name
+    )
+
+    try:
+        with open(file_path, "wb") as buffer:
+            shutil.copyfileobj(photo.file, buffer)
+
+        return {
+            "message": "Photo uploaded successfully",
+            "ticket_id": ticket_id,
+            "file_name": file_name
+        }
+
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Photo upload failed"
+        )
+
+    finally:
+        await photo.close()
