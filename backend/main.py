@@ -1,4 +1,3 @@
-
 import os
 import hmac
 import hashlib
@@ -17,9 +16,20 @@ load_dotenv()
 
 app = FastAPI()
 
+# -------------------------------
+# CORS SETTINGS
+# -------------------------------
+
+FRONTEND_URL = os.getenv("FRONTEND_URL")
+
+allowed_origins = ["http://localhost:5173"]
+
+if FRONTEND_URL:
+    allowed_origins.append(FRONTEND_URL.rstrip("/"))
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -32,7 +42,10 @@ app.add_middleware(
 UPLOAD_FOLDER = "uploads"
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-BASE_URL = "http://127.0.0.1:8000"
+BASE_URL = os.getenv(
+    "BACKEND_URL",
+    "http://127.0.0.1:8000"
+).rstrip("/")
 
 app.mount(
     "/uploads",

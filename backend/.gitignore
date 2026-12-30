@@ -4,3 +4,9 @@ __pycache__/
 .env
 .env.*
 !.env.examplegit check-ignore backend/.env
+*.backup
+*.dump
+uploads/
+uploads_backup/
+node_modules/
+dist/
