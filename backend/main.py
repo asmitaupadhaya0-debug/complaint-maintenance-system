@@ -1,3 +1,4 @@
+
 import os
 import hmac
 import hashlib
@@ -110,7 +111,6 @@ def get_escalation_info(
             "hours_elapsed": 0
         }
 
-    # Case 1: Complaint has not been assigned by admin.
     if not assigned_to:
         elapsed = hours_since(created_at)
 
@@ -123,7 +123,6 @@ def get_escalation_info(
                 "hours_elapsed": round(elapsed, 1)
             }
 
-    # Case 2: Complaint assigned but not started.
     elif status == "open":
         elapsed = hours_since(assigned_at or created_at)
 
@@ -136,7 +135,6 @@ def get_escalation_info(
                 "hours_elapsed": round(elapsed, 1)
             }
 
-    # Case 3: Complaint is in progress but has no further status update.
     elif status == "in_progress":
         elapsed = hours_since(
             status_updated_at or assigned_at or created_at
@@ -342,6 +340,9 @@ class RegisterRequest(BaseModel):
     email: str
     password: str
     role: str = "resident"
+    property_id: int
+    block_id: int
+    unit_number: str
 
 
 class StaffRegisterRequest(BaseModel):
@@ -410,6 +411,78 @@ def test_db():
 
 
 # -------------------------------
+# GET PROPERTIES
+# -------------------------------
+
+@app.get("/properties")
+def get_properties():
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id, name, address
+                    FROM properties
+                    ORDER BY id
+                """)
+
+                rows = cur.fetchall()
+
+        return {
+            "properties": [
+                {
+                    "id": row[0],
+                    "name": row[1],
+                    "address": row[2]
+                }
+                for row in rows
+            ]
+        }
+
+    except Exception as e:
+        print("Get properties error:", e)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not retrieve properties"
+        )
+
+
+# -------------------------------
+# GET BLOCKS FOR A PROPERTY
+# -------------------------------
+
+@app.get("/properties/{property_id}/blocks")
+def get_property_blocks(property_id: int):
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT id, name
+                    FROM blocks
+                    WHERE property_id = %s
+                    ORDER BY id
+                """, (property_id,))
+
+                rows = cur.fetchall()
+
+        return {
+            "blocks": [
+                {
+                    "id": row[0],
+                    "name": row[1]
+                }
+                for row in rows
+            ]
+        }
+
+    except Exception as e:
+        print("Get blocks error:", e)
+        raise HTTPException(
+            status_code=500,
+            detail="Could not retrieve blocks"
+        )
+
+
+# -------------------------------
 # RESIDENT REGISTRATION
 # -------------------------------
 
@@ -422,28 +495,123 @@ def register(data: RegisterRequest):
             detail="Only resident registration is allowed here"
         )
 
-    if not data.name.strip() or not data.email.strip() or not data.password:
+    if (
+        not data.name.strip()
+        or not data.email.strip()
+        or not data.password
+        or not data.unit_number.strip()
+    ):
         raise HTTPException(
             status_code=400,
-            detail="Name, email and password are required"
+            detail="Name, email, password and flat number are required"
         )
 
+    if len(data.password) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="Password must contain at least 8 characters"
+        )
+
+    unit_number = data.unit_number.strip().upper()
     password_hash = hash_password(data.password)
 
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
+
+                # Verify property
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM properties
+                    WHERE id = %s
+                    """,
+                    (data.property_id,)
+                )
+
+                if not cur.fetchone():
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Selected property not found"
+                    )
+
+                # Verify block belongs to selected property
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM blocks
+                    WHERE id = %s
+                    AND property_id = %s
+                    """,
+                    (data.block_id, data.property_id)
+                )
+
+                if not cur.fetchone():
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Selected block does not belong to this property"
+                    )
+
+                # Check whether flat already exists
+                cur.execute(
+                    """
+                    SELECT id
+                    FROM units
+                    WHERE block_id = %s
+                    AND UPPER(TRIM(unit_number)) = %s
+                    FOR UPDATE
+                    """,
+                    (data.block_id, unit_number)
+                )
+
+                existing_unit = cur.fetchone()
+
+                if existing_unit:
+                    unit_id = existing_unit[0]
+
+                    # Check whether another resident occupies this flat
+                    cur.execute(
+                        """
+                        SELECT id
+                        FROM users
+                        WHERE unit_id = %s
+                        AND role = 'resident'
+                        """,
+                        (unit_id,)
+                    )
+
+                    if cur.fetchone():
+                        raise HTTPException(
+                            status_code=409,
+                            detail="This flat is already registered."
+                        )
+
+                else:
+                    # Create new flat
+                    cur.execute(
+                        """
+                        INSERT INTO units (block_id, unit_number)
+                        VALUES (%s, %s)
+                        RETURNING id
+                        """,
+                        (data.block_id, unit_number)
+                    )
+
+                    unit_id = cur.fetchone()[0]
+
+                # Create resident account linked to flat
                 cur.execute(
                     """
                     INSERT INTO users
-                    (name, email, password_hash, role)
-                    VALUES (%s, %s, %s, 'resident')
+                    (name, email, password_hash, role, unit_id)
+                    VALUES (%s, %s, %s, 'resident', %s)
                     RETURNING id
                     """,
                     (
                         data.name.strip(),
                         data.email.strip().lower(),
-                        password_hash
+                        password_hash,
+                        unit_id
                     )
                 )
 
@@ -451,14 +619,19 @@ def register(data: RegisterRequest):
 
         return {
             "message": "Resident registration successful",
-            "user_id": user_id
+            "user_id": user_id,
+            "unit_id": unit_id,
+            "unit_number": unit_number
         }
+
+    except HTTPException:
+        raise
 
     except Exception as e:
         print("Resident registration error:", e)
         raise HTTPException(
             status_code=400,
-            detail="Registration failed. Check whether the email already exists."
+            detail="Registration failed. Check whether the email already exists or the flat is already registered."
         )
 
 

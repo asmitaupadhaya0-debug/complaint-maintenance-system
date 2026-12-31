@@ -91,6 +91,87 @@ function App() {
   const [isRegistering, setIsRegistering] = useState(false);
   const [registrationType, setRegistrationType] = useState("");
 
+  // RESIDENT PROPERTY / BLOCK / FLAT DETAILS
+
+  const [properties, setProperties] = useState([]);
+  const [blocks, setBlocks] = useState([]);
+
+  const [selectedProperty, setSelectedProperty] = useState("");
+  const [selectedBlock, setSelectedBlock] = useState("");
+  const [unitNumber, setUnitNumber] = useState("");
+
+  const [loadingProperties, setLoadingProperties] = useState(false);
+  const [loadingBlocks, setLoadingBlocks] = useState(false);
+
+  // LOAD PROPERTIES WHEN RESIDENT REGISTRATION OPENS
+
+  useEffect(() => {
+    if (!isRegistering || registrationType !== "resident") {
+      return;
+    }
+
+    async function fetchProperties() {
+      setLoadingProperties(true);
+
+      try {
+        const response = await fetch(`${API}/properties`);
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.detail || "Could not load properties."
+          );
+        }
+
+        setProperties(data.properties || []);
+      } catch (error) {
+        setMessage(error.message);
+      } finally {
+        setLoadingProperties(false);
+      }
+    }
+
+    fetchProperties();
+  }, [isRegistering, registrationType]);
+
+  // LOAD BLOCKS WHEN PROPERTY CHANGES
+
+  useEffect(() => {
+    if (!selectedProperty) {
+      setBlocks([]);
+      setSelectedBlock("");
+      return;
+    }
+
+    async function fetchBlocks() {
+      setLoadingBlocks(true);
+      setBlocks([]);
+      setSelectedBlock("");
+
+      try {
+        const response = await fetch(
+          `${API}/properties/${selectedProperty}/blocks`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            data.detail || "Could not load blocks."
+          );
+        }
+
+        setBlocks(data.blocks || []);
+      } catch (error) {
+        setMessage(error.message);
+      } finally {
+        setLoadingBlocks(false);
+      }
+    }
+
+    fetchBlocks();
+  }, [selectedProperty]);
+
   // LOGIN
 
   async function handleLogin(e) {
@@ -128,6 +209,22 @@ function App() {
 
   async function handleResidentRegister(e) {
     e.preventDefault();
+
+    if (!selectedProperty) {
+      setMessage("Please select a property.");
+      return;
+    }
+
+    if (!selectedBlock) {
+      setMessage("Please select a block.");
+      return;
+    }
+
+    if (!unitNumber.trim()) {
+      setMessage("Please enter your flat number.");
+      return;
+    }
+
     setLoading(true);
     setMessage("");
 
@@ -138,16 +235,22 @@ function App() {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          name,
-          email,
-          password
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          role: "resident",
+          property_id: Number(selectedProperty),
+          block_id: Number(selectedBlock),
+          unit_number: unitNumber.trim()
         })
       });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Resident registration failed.");
+        throw new Error(
+          data.detail || "Resident registration failed."
+        );
       }
 
       setMessage(
@@ -157,6 +260,10 @@ function App() {
       setName("");
       setEmail("");
       setPassword("");
+      setSelectedProperty("");
+      setSelectedBlock("");
+      setUnitNumber("");
+      setBlocks([]);
       setIsRegistering(false);
       setRegistrationType("");
     } catch (error) {
@@ -213,6 +320,10 @@ function App() {
     setMessage("");
     setIsRegistering(false);
     setRegistrationType("");
+    setSelectedProperty("");
+    setSelectedBlock("");
+    setUnitNumber("");
+    setBlocks([]);
   }
 
   // DASHBOARD ROUTING
@@ -298,6 +409,78 @@ function App() {
               required
             />
 
+            {registrationType === "resident" && (
+              <>
+                <label htmlFor="property">Property</label>
+
+                <select
+                  id="property"
+                  value={selectedProperty}
+                  onChange={e => {
+                    setSelectedProperty(e.target.value);
+                    setSelectedBlock("");
+                    setBlocks([]);
+                  }}
+                  required
+                  disabled={loadingProperties}
+                >
+                  <option value="">
+                    {loadingProperties
+                      ? "Loading properties..."
+                      : "Select Property"}
+                  </option>
+
+                  {properties.map(property => (
+                    <option
+                      key={property.id}
+                      value={property.id}
+                    >
+                      {property.name} (ID: {property.id})
+                    </option>
+                  ))}
+                </select>
+
+                <label htmlFor="block">Block</label>
+
+                <select
+                  id="block"
+                  value={selectedBlock}
+                  onChange={e => setSelectedBlock(e.target.value)}
+                  required
+                  disabled={!selectedProperty || loadingBlocks}
+                >
+                  <option value="">
+                    {!selectedProperty
+                      ? "Select a property first"
+                      : loadingBlocks
+                        ? "Loading blocks..."
+                        : "Select Block"}
+                  </option>
+
+                  {blocks.map(block => (
+                    <option
+                      key={block.id}
+                      value={block.id}
+                    >
+                      Block {block.name} (ID: {block.id})
+                    </option>
+                  ))}
+                </select>
+
+                <label htmlFor="unit-number">Flat Number</label>
+
+                <input
+                  id="unit-number"
+                  type="text"
+                  placeholder="Example: 101"
+                  value={unitNumber}
+                  onChange={e => setUnitNumber(e.target.value)}
+                  maxLength={30}
+                  required
+                />
+              </>
+            )}
+
             <button type="submit" disabled={loading}>
               {loading
                 ? "Registering..."
@@ -354,6 +537,10 @@ function App() {
                 setName("");
                 setEmail("");
                 setPassword("");
+                setSelectedProperty("");
+                setSelectedBlock("");
+                setUnitNumber("");
+                setBlocks([]);
               }}
             >
               Back to Login
