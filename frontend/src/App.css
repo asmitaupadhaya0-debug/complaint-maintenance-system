@@ -922,3 +922,44 @@ body {
   display: inline;
   margin: 0;
 }
+/* Registration options */
+
+.registration-options {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid #e5e7eb;
+  text-align: center;
+}
+
+.registration-heading {
+  font-size: 14px;
+  color: #64748b;
+  margin-bottom: 14px;
+}
+
+.registration-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.registration-buttons .register-option {
+  width: 100%;
+  padding: 12px 16px;
+  border: 1px solid #2563eb;
+  border-radius: 8px;
+  background: #2563eb;
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.registration-buttons .secondary-register {
+  background: white;
+  color: #2563eb;
+}
+
+.registration-buttons .register-option:hover {
+  opacity: 0.88;
+}

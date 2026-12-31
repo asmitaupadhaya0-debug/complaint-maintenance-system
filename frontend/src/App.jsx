@@ -33,9 +33,7 @@ function formatDate(value) {
 }
 
 function getDurationText(complaint) {
-  if (!complaint.created_at) {
-    return "Duration unavailable";
-  }
+  if (!complaint.created_at) return "Duration unavailable";
 
   const startDate = new Date(complaint.created_at);
 
@@ -71,10 +69,7 @@ function getDurationText(complaint) {
       ? "less than 1 day"
       : `${days} ${days === 1 ? "day" : "days"}`;
 
-  if (isResolved) {
-    return `Completed in ${duration}`;
-  }
-
+  if (isResolved) return `Completed in ${duration}`;
   if (complaint.status === "in_progress") {
     return `In progress for ${duration}`;
   }
@@ -94,6 +89,9 @@ function App() {
   const [user, setUser] = useState(getSavedUser);
   const [loading, setLoading] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
+  const [registrationType, setRegistrationType] = useState("");
+
+  // LOGIN
 
   async function handleLogin(e) {
     e.preventDefault();
@@ -126,6 +124,50 @@ function App() {
     }
   }
 
+  // RESIDENT REGISTRATION
+
+  async function handleResidentRegister(e) {
+    e.preventDefault();
+    setLoading(true);
+    setMessage("");
+
+    try {
+      const response = await fetch(`${API}/register`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name,
+          email,
+          password
+        })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.detail || "Resident registration failed.");
+      }
+
+      setMessage(
+        "Resident registration successful! You can now log in."
+      );
+
+      setName("");
+      setEmail("");
+      setPassword("");
+      setIsRegistering(false);
+      setRegistrationType("");
+    } catch (error) {
+      setMessage(error.message || "Cannot connect to server.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // STAFF REGISTRATION
+
   async function handleStaffRegister(e) {
     e.preventDefault();
     setLoading(true);
@@ -152,12 +194,15 @@ function App() {
       setEmail("");
       setPassword("");
       setIsRegistering(false);
+      setRegistrationType("");
     } catch (error) {
       setMessage(error.message || "Cannot connect to server.");
     } finally {
       setLoading(false);
     }
   }
+
+  // LOGOUT
 
   function handleLogout() {
     localStorage.removeItem("user");
@@ -167,7 +212,10 @@ function App() {
     setName("");
     setMessage("");
     setIsRegistering(false);
+    setRegistrationType("");
   }
+
+  // DASHBOARD ROUTING
 
   if (user?.role === "staff") {
     return (
@@ -193,15 +241,31 @@ function App() {
     );
   }
 
+  // LOGIN AND REGISTRATION SCREEN
+
   return (
     <div className="container">
       <div className="login-card">
-        <h1>{isRegistering ? "Staff Registration" : "Welcome!"}</h1>
+        <h1>
+          {isRegistering
+            ? registrationType === "resident"
+              ? "Resident Registration"
+              : "Staff Registration"
+            : "Welcome!"}
+        </h1>
+
         <p>Complaint & Maintenance Management System</p>
 
         {isRegistering ? (
-          <form onSubmit={handleStaffRegister}>
+          <form
+            onSubmit={
+              registrationType === "resident"
+                ? handleResidentRegister
+                : handleStaffRegister
+            }
+          >
             <label htmlFor="name">Full Name</label>
+
             <input
               id="name"
               type="text"
@@ -212,6 +276,7 @@ function App() {
             />
 
             <label htmlFor="email">Email</label>
+
             <input
               id="email"
               type="email"
@@ -222,6 +287,7 @@ function App() {
             />
 
             <label htmlFor="password">Password</label>
+
             <input
               id="password"
               type="password"
@@ -233,12 +299,17 @@ function App() {
             />
 
             <button type="submit" disabled={loading}>
-              {loading ? "Registering..." : "Register as Staff"}
+              {loading
+                ? "Registering..."
+                : registrationType === "resident"
+                  ? "Register as Resident"
+                  : "Register as Staff"}
             </button>
           </form>
         ) : (
           <form onSubmit={handleLogin}>
             <label htmlFor="email">Email</label>
+
             <input
               id="email"
               type="email"
@@ -249,6 +320,7 @@ function App() {
             />
 
             <label htmlFor="password">Password</label>
+
             <input
               id="password"
               type="password"
@@ -264,35 +336,60 @@ function App() {
           </form>
         )}
 
-        {message && <p className="message">{message}</p>}
+        {message && (
+          <p className="message" role="status">
+            {message}
+          </p>
+        )}
 
-        <div style={{ marginTop: "18px" }}>
+        <div className="registration-options">
           {isRegistering ? (
-            <p>
-              Already registered?{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsRegistering(false);
-                  setMessage("");
-                }}
-              >
-                Login
-              </button>
-            </p>
+            <button
+              type="button"
+              className="register-option secondary-register"
+              onClick={() => {
+                setIsRegistering(false);
+                setRegistrationType("");
+                setMessage("");
+                setName("");
+                setEmail("");
+                setPassword("");
+              }}
+            >
+              Back to Login
+            </button>
           ) : (
-            <p>
-              Are you a staff member?{" "}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsRegistering(true);
-                  setMessage("");
-                }}
-              >
-                Register here
-              </button>
-            </p>
+            <>
+              <p className="registration-heading">
+                Don't have an account?
+              </p>
+
+              <div className="registration-buttons">
+                <button
+                  type="button"
+                  className="register-option"
+                  onClick={() => {
+                    setIsRegistering(true);
+                    setRegistrationType("resident");
+                    setMessage("");
+                  }}
+                >
+                  Register as Resident
+                </button>
+
+                <button
+                  type="button"
+                  className="register-option secondary-register"
+                  onClick={() => {
+                    setIsRegistering(true);
+                    setRegistrationType("staff");
+                    setMessage("");
+                  }}
+                >
+                  Register as Staff
+                </button>
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -799,8 +896,6 @@ function StaffDashboard({ user }) {
     }
   }
 
-  // SEPARATE ACTIVE AND COMPLETED COMPLAINTS
-
   const activeComplaints = complaints.filter(
     c => c.status !== "resolved"
   );
@@ -818,8 +913,6 @@ function StaffDashboard({ user }) {
   ).length;
 
   const resolvedCount = completedComplaints.length;
-
-  // COMPLAINT CARD
 
   function ComplaintCard({ c, completed = false }) {
     return (
@@ -989,8 +1082,6 @@ function StaffDashboard({ user }) {
         </div>
       </header>
 
-      {/* STATISTICS */}
-
       <section>
         <h2>My Work Overview</h2>
 
@@ -1034,8 +1125,6 @@ function StaffDashboard({ user }) {
         </p>
       )}
 
-      {/* ACTIVE COMPLAINTS */}
-
       <section id="complaints">
         <h2>Active Complaints</h2>
 
@@ -1055,16 +1144,11 @@ function StaffDashboard({ user }) {
         ) : (
           <div className="complaint-list">
             {activeComplaints.map(c => (
-              <ComplaintCard
-                key={c.ticket_id}
-                c={c}
-              />
+              <ComplaintCard key={c.ticket_id} c={c} />
             ))}
           </div>
         )}
       </section>
-
-      {/* COMPLETED HISTORY */}
 
       <section id="completed-history">
         <h2>Completed History</h2>
@@ -1182,8 +1266,6 @@ function AdminDashboard({ user }) {
     fetchStaff();
   }, []);
 
-  // STAFF APPROVAL
-
   async function updateStaffApproval(staffId, approvalStatus) {
     const action = approvalStatus === "approved" ? "approve" : "reject";
 
@@ -1232,8 +1314,6 @@ function AdminDashboard({ user }) {
     }
   }
 
-  // ASSIGN STAFF
-
   async function assignStaff(ticketId) {
     const staffId = selectedStaff[ticketId];
 
@@ -1279,8 +1359,6 @@ function AdminDashboard({ user }) {
     }
   }
 
-  // STAFF FILTERS
-
   const filteredStaff = staffMembers.filter(
     staff =>
       staffFilter === "all" ||
@@ -1298,8 +1376,6 @@ function AdminDashboard({ user }) {
   const rejectedStaff = staffMembers.filter(
     staff => staff.approval_status === "rejected"
   ).length;
-
-  // COMPLAINT FILTERS
 
   const filteredComplaints = complaints
     .filter(c => {
@@ -1347,8 +1423,6 @@ function AdminDashboard({ user }) {
         ? dateB - dateA
         : dateA - dateB;
     });
-
-  // COMPLAINT STATISTICS
 
   const total = complaints.length;
 
@@ -1442,8 +1516,6 @@ function AdminDashboard({ user }) {
 
       {message && <p className="message">{message}</p>}
 
-      {/* ESCALATION SUMMARY */}
-
       <section>
         <h2>Complaint Escalation</h2>
 
@@ -1483,8 +1555,6 @@ function AdminDashboard({ user }) {
           </div>
         )}
       </section>
-
-      {/* STAFF MANAGEMENT */}
 
       <section id="staff-management">
         <h2>Staff Management</h2>
@@ -1592,8 +1662,6 @@ function AdminDashboard({ user }) {
           </div>
         )}
       </section>
-
-      {/* ALL COMPLAINTS */}
 
       <section id="complaints">
         <h2>All Complaints</h2>
